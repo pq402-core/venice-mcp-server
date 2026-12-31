@@ -8,12 +8,16 @@
  *   - VENICE_SIWX_TOKEN     → forwarded as `SIGN-IN-WITH-X` (base64-encoded
  *                              signed EVM SIWE or Solana SIWX payload).
  *                              Pre-generate this in the caller's wallet.
+ *                              Venice accepts it for one request only.
+ *   - VENICE_SIWX_SIGNER_COMMAND → a command that prints a fresh
+ *                              `SIGN-IN-WITH-X` value, run once for each
+ *                              wallet-authenticated request. Beats VENICE_SIWX_TOKEN.
  *
  * x402 reality check
  * ──────────────────
  * Venice's x402 is a *prepaid balance* model, not per-call HTTP-402 settlement:
  *
- *   1. Client signs an EVM SIWE or Solana SIWX message once → SIWX token.
+ *   1. Client signs an EVM SIWE or Solana SIWX message per request → SIWX token.
  *   2. Client tops up balance via `POST /api/v1/x402/top-up` with the
  *      `PAYMENT-SIGNATURE` header (signed Base or Solana USDC payment).
  *   3. Subsequent inference calls send `SIGN-IN-WITH-X` (NOT a payment header).
@@ -24,6 +28,8 @@
  */
 
 import { createRequire } from 'node:module'
+import { parseSiwxSignerCommand } from './siwx-signer.js'
+
 export interface Config {
   /** Base URL of the Venice API. */
   baseUrl: string
@@ -34,6 +40,13 @@ export interface Config {
    * Authenticates a wallet against an existing X402CreditAccount with prepaid balance.
    */
   siwxToken: string | undefined
+  /**
+   * Optional program and arguments that print a fresh `SIGN-IN-WITH-X` value.
+   * Run once per wallet-authenticated request; used instead of `siwxToken`.
+   */
+  siwxSignerCommand: string[] | undefined
+  /** Timeout (ms) for one run of the signer command. */
+  siwxSignerTimeoutMs: number
   /** Default model for chat completions when caller does not specify. */
   defaultChatModel: string
   /** Default model for image generation when caller does not specify. */
@@ -63,6 +76,7 @@ export interface Config {
 const PACKAGE_VERSION: string = createRequire(import.meta.url)('../package.json').version
 
 const DEFAULT_TIMEOUT_MS = 60_000
+const DEFAULT_SIWX_SIGNER_TIMEOUT_MS = 15_000
 const DEFAULT_MAX_VIDEO_RESPONSE_BYTES = 25 * 1024 * 1024
 const DEFAULT_MAX_IMAGE_RESPONSE_BYTES = 32 * 1024 * 1024
 const DEFAULT_MAX_AUDIO_RESPONSE_BYTES = 32 * 1024 * 1024
@@ -103,6 +117,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // VENICE_TEST_BASE_URL is an internal test-only escape hatch — never documented publicly.
     baseUrl: env.VENICE_TEST_BASE_URL?.trim() || 'https://api.venice.ai/api',
     apiKey: readApiKey(env.VENICE_API_KEY),
+    siwxSignerCommand: parseSiwxSignerCommand(env.VENICE_SIWX_SIGNER_COMMAND),
+    siwxSignerTimeoutMs: parsePositiveInteger(env.VENICE_SIWX_SIGNER_TIMEOUT_MS, DEFAULT_SIWX_SIGNER_TIMEOUT_MS),
     siwxToken: env.VENICE_SIWX_TOKEN,
     defaultChatModel: env.VENICE_DEFAULT_CHAT_MODEL ?? 'deepseek-v4-flash-0731',
     defaultImageModel: env.VENICE_DEFAULT_IMAGE_MODEL ?? 'flux-2-pro',

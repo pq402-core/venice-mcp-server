@@ -106,7 +106,8 @@ function format402(err: VeniceUpstreamError): string {
     lines.push('')
     lines.push('Option B — x402 wallet (no account)')
     lines.push('  1. Generate a signed EVM SIWE or Solana SIWX payload with your wallet.')
-    lines.push('  2. Set VENICE_SIWX_TOKEN in this MCP server\'s env.')
+    lines.push('  2. Set VENICE_SIWX_TOKEN in this MCP server\'s env (one request only), or')
+    lines.push('     VENICE_SIWX_SIGNER_COMMAND to sign a fresh payload for every request.')
     lines.push('  3. Top up via POST /api/v1/x402/top-up (the venice_x402_balance')
     lines.push('     and venice_x402_top_up_info tools can help).')
     if (body.authOptions.x402Wallet?.docs) {
@@ -215,7 +216,8 @@ export function formatToolError(err: unknown): string {
     if (err.status === 401) {
       return (
         'Venice API error 401: Venice rejected the credentials. Check that VENICE_API_KEY is a valid key ' +
-        'from https://venice.ai/settings/api, or that VENICE_SIWX_TOKEN is a current wallet sign-in token.'
+        'from https://venice.ai/settings/api, or that VENICE_SIWX_TOKEN is a current wallet sign-in token. ' +
+        'Venice accepts each wallet token once; VENICE_SIWX_SIGNER_COMMAND signs a new one for every request.'
       )
     }
     return `Venice API error ${err.status}: upstream request failed.`

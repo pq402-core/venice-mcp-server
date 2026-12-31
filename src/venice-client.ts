@@ -1,4 +1,5 @@
 import type { Config } from './config.js'
+import { runSiwxSigner } from './siwx-signer.js'
 import { VeniceUpstreamError } from './types.js'
 
 export interface RequestInitJSON {
@@ -91,7 +92,8 @@ export const DEFAULT_MAX_EVENT_STREAM_BYTES = 16 * 1024 * 1024
 /**
  * Thin HTTP client over the Venice API.
  * - Adds `Authorization: Bearer` when API key is configured (preferred).
- * - Otherwise adds the canonical `SIGN-IN-WITH-X` when a SIWX token is configured.
+ * - Otherwise adds the canonical `SIGN-IN-WITH-X`: a fresh value from the signer
+ *   command for each request, or the fixed SIWX token.
  * - Never follows redirects: credentials and POST bodies stay at the configured upstream.
  * - Surfaces 402 responses as `VeniceUpstreamError(isPaymentRequired)` so tools
  *   can format a helpful top-up message back to the MCP host.
@@ -108,6 +110,14 @@ export class VeniceClient {
     private readonly cfg: Config,
     private readonly mcpClient: () => { name: string; version: string } | undefined = () => undefined,
   ) {}
+
+  /** Venice accepts each signed message once, so the signer command runs for every request. */
+  private async siwxHeader(): Promise<Record<string, string>> {
+    const value = this.cfg.siwxSignerCommand
+      ? await runSiwxSigner(this.cfg.siwxSignerCommand, this.cfg.siwxSignerTimeoutMs)
+      : this.cfg.siwxToken
+    return value ? { 'SIGN-IN-WITH-X': value } : {}
+  }
 
   private userAgent(): string {
     const server = `${this.cfg.serverName}/${this.cfg.serverVersion}`
@@ -165,13 +175,11 @@ export class VeniceClient {
     } else if (auth === 'siwx') {
       delete headers.Authorization
       delete headers.authorization
-      if (this.cfg.siwxToken && !headers['SIGN-IN-WITH-X']) {
-        headers['SIGN-IN-WITH-X'] = this.cfg.siwxToken
-      }
+      if (!headers['SIGN-IN-WITH-X']) Object.assign(headers, await this.siwxHeader())
     } else if (auth === 'default' && this.cfg.apiKey && !headers.Authorization) {
       headers.Authorization = `Bearer ${this.cfg.apiKey}`
-    } else if (auth === 'default' && this.cfg.siwxToken && !headers['SIGN-IN-WITH-X']) {
-      headers['SIGN-IN-WITH-X'] = this.cfg.siwxToken
+    } else if (auth === 'default' && !headers['SIGN-IN-WITH-X']) {
+      Object.assign(headers, await this.siwxHeader())
     }
 
     const ac = new AbortController()
@@ -286,7 +294,7 @@ export class VeniceClient {
       'User-Agent': this.userAgent(),
     }
     if (this.cfg.apiKey) headers.Authorization = `Bearer ${this.cfg.apiKey}`
-    else if (this.cfg.siwxToken) headers['SIGN-IN-WITH-X'] = this.cfg.siwxToken
+    else Object.assign(headers, await this.siwxHeader())
     // NOTE: don't set Content-Type — fetch sets the boundary automatically.
 
     const ac = new AbortController()
@@ -321,7 +329,7 @@ export class VeniceClient {
       'User-Agent': this.userAgent(),
     }
     if (this.cfg.apiKey) headers.Authorization = `Bearer ${this.cfg.apiKey}`
-    else if (this.cfg.siwxToken) headers['SIGN-IN-WITH-X'] = this.cfg.siwxToken
+    else Object.assign(headers, await this.siwxHeader())
 
     let body: any
     if ('form' in init) {

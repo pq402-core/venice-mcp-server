@@ -3,7 +3,7 @@
  * Entry-point. Default mode is stdio (for Claude Desktop / Cursor / LM Studio).
  * Pass --http to run as a Streamable-HTTP server (for Smithery / Cloud Run).
  */
-import { apiKeyWarning } from './config.js'
+import { apiKeyWarning, loadConfig } from './config.js'
 import { runStdio } from './transports/stdio.js'
 import { runHttp } from './transports/http.js'
 
@@ -13,6 +13,7 @@ async function main(): Promise<void> {
     // eslint-disable-next-line no-console
     console.error(`[venice-mcp] WARNING: ${keyWarning}`)
   }
+  loadConfig() // Stop here on an invalid setting. HTTP mode otherwise reads the config per session.
   const args = process.argv.slice(2)
   const httpMode = args.includes('--http') || process.env.VENICE_MCP_HTTP === '1'
 

@@ -185,7 +185,9 @@ List, get, and rate-limit logs require an ADMIN `VENICE_API_KEY`. `venice_api_ke
 | `VENICE_MAX_VIDEO_RESPONSE_BYTES` | `26214400` (25 MiB) | Maximum completed MP4 bytes buffered and base64-embedded by `venice_video_status`. |
 | `VENICE_MAX_IMAGE_RESPONSE_BYTES` | `33554432` (32 MiB) | Maximum response bytes buffered by `venice_image_generate`, `venice_image_edit`, `venice_image_multi_edit`, `venice_image_upscale`, and `venice_image_remove_bg`. Larger results are discarded with an error. |
 | `VENICE_MAX_AUDIO_RESPONSE_BYTES` | `33554432` (32 MiB) | Maximum audio bytes buffered and base64-embedded by `venice_tts` and `venice_music_status`. An oversized TTS result is discarded with an error; an oversized music result stays queued for a retry. |
-| `VENICE_SIWX_TOKEN` | _(none)_ | **x402** wallet-mode auth token — see [**x402** — pay with a wallet](#x402--pay-with-a-wallet-no-account-required). |
+| `VENICE_SIWX_SIGNER_COMMAND` | _(none)_ | **x402** wallet mode: JSON array with a program and its arguments. The server runs it for each wallet-authenticated request and sends the signed value it prints. Used instead of `VENICE_SIWX_TOKEN`. See [Sign every request](#sign-every-request). |
+| `VENICE_SIWX_SIGNER_TIMEOUT_MS` | `15000` | Time limit for one run of the signer command. |
+| `VENICE_SIWX_TOKEN` | _(none)_ | **x402** wallet-mode auth token for a single request — see [**x402** — pay with a wallet](#x402--pay-with-a-wallet-no-account-required). |
 | `PORT` | `3333` | HTTP-mode listener. |
 | `VENICE_MCP_HOST` | `127.0.0.1` | HTTP-mode bind address. Set to `0.0.0.0` for LAN/container exposure. |
 | `VENICE_MCP_AUTH_TOKEN` | _(none)_ | Bearer token required by `/mcp` whenever HTTP mode binds outside loopback. Use a long random value. |
@@ -227,6 +229,33 @@ Or run from source — see [Development](#development) below.
 
 Venice supports **EVM SIWE or Solana SIWX wallet authentication** backed by prepaid USDC credit on **Base or Solana mainnet**, in addition to the normal API key flow. This lets you use Venice with no email, phone, or KYC — your wallet is the only identity.
 
+### Sign every request
+
+Venice accepts each signed SIWX message only once, and only within 5 minutes of signing. Point `VENICE_SIWX_SIGNER_COMMAND` at a command that signs a fresh one:
+
+```json
+{
+  "mcpServers": {
+    "venice": {
+      "command": "npx",
+      "args": ["-y", "@veniceai/mcp-server@0.3.2"],
+      "env": {
+        "VENICE_SIWX_SIGNER_COMMAND": "[\"node\", \"/path/to/siwx-signer-solana.mjs\", \"/path/to/keypair.json\"]"
+      }
+    }
+  }
+}
+```
+
+[`examples/siwx-signer-evm.mjs`](examples/siwx-signer-evm.mjs) (needs `viem`) and [`examples/siwx-signer-solana.mjs`](examples/siwx-signer-solana.mjs) (no dependencies) sign with a key file. Use a wallet that holds only what you want to spend, or write your own command for a keychain, hardware wallet or remote signer.
+
+- **Input:** the value is a JSON array of strings, the program and its fixed arguments. There is no shell, so `~`, `$VAR`, `&&` and pipes don't work. Nothing from a tool call is passed to the command. It inherits the server's environment without `VENICE_API_KEY`, `VENICE_SIWX_TOKEN` and `VENICE_MCP_*`.
+- **Output:** print only the base64 `SIGN-IN-WITH-X` value on stdout and exit with `0`. Sign for the domain `api.venice.ai`, with a new nonce and the current time, on Base (`Chain ID: 8453`) or Solana mainnet.
+- **Limits:** 15 seconds (`VENICE_SIWX_SIGNER_TIMEOUT_MS`), 16 KiB of output, and four runs at a time. If the command fails, the tool call fails and nothing is sent to Venice.
+- **Errors:** they never include the command, its arguments or its output. The server discards stderr, so run the command yourself to debug it.
+
+Give the command a path to the key, not the key itself: arguments and environment variables pass through this server and are visible to other programs.
+
 ### One-off wallet config
 
 ```json
@@ -243,7 +272,7 @@ Venice supports **EVM SIWE or Solana SIWX wallet authentication** backed by prep
 
 The MCP server forwards the fixed `VENICE_SIWX_TOKEN` using Venice's preferred `SIGN-IN-WITH-X` header; it does not refresh the token.
 
-> **Known limitation:** Venice accepts each signed SIWX message only once, and only within 5 minutes of signing. The server sends the same `VENICE_SIWX_TOKEN` on every call, so only the first wallet-authenticated request succeeds; later calls return `401` until you sign a new token and restart the server ([#96](https://github.com/veniceai/venice-mcp-server/issues/96)). Use `VENICE_API_KEY` for anything beyond a one-off call.
+> **Known limitation:** Venice accepts each signed SIWX message only once, and only within 5 minutes of signing. The server sends the same `VENICE_SIWX_TOKEN` on every call, so only the first wallet-authenticated request succeeds; later calls return `401` until you sign a new token and restart the server. Use `VENICE_SIWX_SIGNER_COMMAND` or `VENICE_API_KEY` for anything beyond a one-off call.
 
 ### How it works
 
@@ -254,6 +283,12 @@ TOP UP (when balance is low, outside this server)
   POST /api/v1/x402/top-up with PAYMENT-SIGNATURE: <signed>  →  Venice settles
   the payment and credits your prepaid balance
 
+EACH WALLET-AUTHENTICATED REQUEST (signer command)
+  MCP server runs VENICE_SIWX_SIGNER_COMMAND, which signs a fresh EVM SIWE or
+  Solana SIWX message and prints the SIWX token (base64 JSON)
+  MCP server sends SIGN-IN-WITH-X: <SIWX token>
+  Venice authenticates the wallet; inference debits its prepaid balance
+
 EACH WALLET-AUTHENTICATED REQUEST (manual renewal)
   Sign a fresh EVM SIWE or Solana SIWX message → SIWX token (base64 JSON)
   Set VENICE_SIWX_TOKEN and start or restart this MCP server
@@ -263,7 +298,7 @@ EACH WALLET-AUTHENTICATED REQUEST (manual renewal)
   Before another authenticated request, repeat with a new token
 ```
 
-This MCP server **never sees your private key**. EVM/Solana SIWX signing and USDC payment signing happen in your wallet — the server forwards only the signed SIWX token. The top-up helper discovers requirements but does not accept or submit payment signatures.
+This MCP server **never sees your private key**. EVM/Solana SIWX signing and USDC payment signing happen in your wallet or signer command — the server forwards only the signed SIWX token. The top-up helper discovers requirements but does not accept or submit payment signatures.
 
 The helper tools `venice_x402_balance`, `venice_x402_top_up_info`, and `venice_x402_transactions` make balance + top-up flow inspectable from inside the agent.
 
@@ -294,7 +329,7 @@ Some Venice endpoints don't accept both auth modes:
 
 ### Hybrid
 
-Set both `VENICE_API_KEY` AND `VENICE_SIWX_TOKEN` — API key wins. SIWX is only used when the key is absent.
+Set both `VENICE_API_KEY` AND `VENICE_SIWX_SIGNER_COMMAND` (or `VENICE_SIWX_TOKEN`) — API key wins. SIWX is only used when the key is absent, and for the wallet-bound `venice_x402_balance` and `venice_x402_transactions`.
 
 ---
 
